@@ -395,6 +395,7 @@ def make_base_props(args):
         props.append("ro.hardware.graphics.egl=proxy")
         props.append("ro.hardware.gralloc=gbm_proxy")
         props.append("ro.hybris.library_path=" + hybris_lib_path)
+        props.append("ro.zygote.disable_gl_preload=true")
         if not os.path.exists("/usr/lib/aarch64-linux-gnu/libgbm_mesa_proxy.so.1"):
             command = ["ln", "-s", hybris_gbm_file, "/usr/lib/aarch64-linux-gnu/libgbm_mesa_proxy.so.1"]
             tools.helpers.run.user(args, command)
@@ -407,8 +408,6 @@ def make_base_props(args):
                 command = ["ln", "-s", "/usr/lib/aarch64-linux-gnu/gbm/nvidia-drm_gbm.so",
                             "/usr/local/lib/aarch64-linux-gnu/gbm/nvidia-drm_gbm.so"]
                 tools.helpers.run.user(args, command)
-        if gpu_model == "nvidia":
-            props.append("ro.zygote.disable_gl_preload=true")
         logging.info("Init render type by HYBRIS, GPU Model:{}".format(gpu_model))
     else:
         props.append("ro.hardware.gralloc=" + gralloc)
