@@ -6,6 +6,8 @@ from tools.interfaces import IClipboard
 import os 
 import json
 import re
+import shutil
+import subprocess
 
 try:
     if 'DISPLAY' in os.environ:
@@ -19,16 +21,125 @@ except Exception as e:
 
 stopping = False
 
+# ---------------------------------------------------------------------------
+# File uri-list handling
+#
+# Android and Linux exchange FILES as a newline separated "text/uri-list"
+# (file:// URIs). pyclip only copies/pastes *text*, so it never advertises the
+# text/uri-list target: when a Linux file manager copies files and Android reads
+# them it works by accident, but when Android pushes a file the file manager
+# asks the clipboard for "text/uri-list" and gets NOTHING -> "paste does nothing".
+#
+# To fix that we bypass pyclip for uri-lists and talk to the clipboard tools
+# directly so we can set/query the  text/uri-list mime type explicitly.
+# ---------------------------------------------------------------------------
+
+FILE_URI_PREFIX = "file://"
+
+
+def _is_file_uri_list(value):
+    """True when every non-empty line of value is a file:// URL.
+
+    Matches the Android side's detection (android.openfde.Clipboard): CRLF or LF
+    separated, optional surrounding quotes, a real uri-list contains nothing else.
+    """
+    if not isinstance(value, str) or not value:
+        return False
+    any_file = False
+    for line in re.split(r'[\r\n]+', value):
+        entry = line.strip().strip("'\"")
+        if not entry:
+            continue
+        if not entry.startswith(FILE_URI_PREFIX):
+            return False
+        any_file = True
+    return any_file
+
+
+def _run(cmd, data=None):
+    """Runs a clipboard tool, feeding `data` on stdin. Returns stdout bytes or None."""
+    try:
+        proc = subprocess.run(
+            cmd,
+            input=data,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        if proc.returncode == 0:
+            return proc.stdout
+    except Exception as e:
+        logging.debug("clipboard tool failed %s: %s", cmd, e)
+    return None
+
+
+def _copy_with_mime(value, mime):
+    """Writes `value` to the OS clipboard announcing `mime`.
+
+    Uses wl-copy on Wayland and xclip on X11 directly (instead of pyclip, which is
+    text-only). Returns True on success.
+    """
+    payload = value.encode('utf-8') if isinstance(value, str) else value
+    if os.environ.get('WAYLAND_DISPLAY'):
+        wl_copy = shutil.which('wl-copy')
+        if wl_copy:
+            return _run([wl_copy, '--type', mime], data=payload) is not None
+    xclip = shutil.which('xclip')
+    if xclip:
+        return _run([xclip, '-selection', 'clipboard', '-t', mime], data=payload) is not None
+    return False
+
+
+def _copy_text_uri_list(value):
+    """Pushes a file uri-list with the correct text/uri-list target so Linux file
+    managers treat it as actual files. Falls back to pyclip (text only) otherwise."""
+    if not _copy_with_mime(value, 'text/uri-list'):
+        logging.debug("no wl-copy/xclip available, falling back to pyclip")
+        pyclip.copy(value)
+
+
+def _paste_bytes():
+    """Reads the clipboard, preferring the text/uri-list target (a file copy made on
+    Linux), then falling back to text. Returns raw bytes."""
+    if os.environ.get('WAYLAND_DISPLAY'):
+        wl_paste = shutil.which('wl-paste')
+        if wl_paste:
+            try:
+                types = subprocess.check_output([wl_paste, '--list-types'], text=True) or ""
+                if 'text/uri-list' in types:
+                    out = _run([wl_paste])
+                    if out is not None:
+                        return out
+            except Exception as e:
+                logging.debug("wl-paste --list-types failed: %s", e)
+            out = _run([wl_paste, '--no-newline'])
+            if out is not None:
+                return out
+        return b""
+    xclip = shutil.which('xclip')
+    if xclip:
+        # Prefer the uri-list target when a file copy is on the clipboard.
+        out = _run([xclip, '-o', '-selection', 'clipboard', '-t', 'text/uri-list'])
+        if out is not None and out.strip():
+            return out
+        out = _run([xclip, '-o', '-selection', 'clipboard'])
+        if out is not None:
+            return out
+    return b""
+
+
 def start(args):
     def sendClipboardData(value):
         try:
-            pyclip.copy(value)
+            if _is_file_uri_list(value):
+                _copy_text_uri_list(value)
+            else:
+                pyclip.copy(value)
         except Exception as e:
             logging.debug(str(e))
 
     def getClipboardData():
         try:
-            text = pyclip.paste()
+            text = _paste_bytes()
             if isinstance(text, bytes):
                 text = text.decode('utf-8') 
             has_unicode_escape = bool(re.search(r'\\u[0-9a-fA-F]{4}', text))
