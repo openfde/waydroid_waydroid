@@ -36,6 +36,14 @@ stopping = False
 
 FILE_URI_PREFIX = "file://"
 
+# Hard cap for any subprocess we spawn on behalf of a gbinder transaction.  Without
+# this, a hung wl-copy/wl-paste/xclip (unresponsive compositor or X selection owner)
+# would block the single-threaded service forever, and every Android clipboard caller
+# waiting on the reply would stall with it -> system-wide ANRs.  With it, the host
+# transaction always answers within this bound and callers degrade gracefully instead
+# of hanging.  Tune up if very large clipboards ever need it.
+CLIP_TOOL_TIMEOUT = 3.0
+
 
 def _is_file_uri_list(value):
     """True when every non-empty line of value is a file:// URL.
@@ -56,17 +64,29 @@ def _is_file_uri_list(value):
     return any_file
 
 
-def _run(cmd, data=None):
-    """Runs a clipboard tool, feeding `data` on stdin. Returns stdout bytes or None."""
+def _run(cmd, data=None, timeout=CLIP_TOOL_TIMEOUT):
+    """Runs a clipboard tool, feeding `data` on stdin. Returns stdout bytes or None.
+
+    `timeout` bounds the call so a stuck clipboard tool can never wedge the single
+    gbinder service thread (returning None degrades the operation gracefully).
+    """
     try:
         proc = subprocess.run(
             cmd,
             input=data,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
+            timeout=timeout,
         )
         if proc.returncode == 0:
             return proc.stdout
+    except subprocess.TimeoutExpired as e:
+        logging.debug("clipboard tool timed out after %ss: %s", timeout, cmd)
+        try:
+            if e.stderr:
+                logging.debug("clipboard tool stderr: %s", e.stderr)
+        except Exception:
+            pass
     except Exception as e:
         logging.debug("clipboard tool failed %s: %s", cmd, e)
     return None
@@ -104,11 +124,20 @@ def _paste_bytes():
         wl_paste = shutil.which('wl-paste')
         if wl_paste:
             try:
-                types = subprocess.check_output([wl_paste, '--list-types'], text=True) or ""
+                types = subprocess.check_output([wl_paste, '--list-types'], text=True,
+                                                timeout=CLIP_TOOL_TIMEOUT) or ""
                 if 'text/uri-list' in types:
                     out = _run([wl_paste])
                     if out is not None:
                         return out
+                    # wl-paste hung/timeout: do not stack another timeout on the
+                    # fallback below; report empty so callers degrade gracefully.
+                    return b""
+            except subprocess.TimeoutExpired:
+                # Compositor is unresponsive; bail out immediately instead of
+                # chaining a second 3s wait on wl-paste --no-newline.
+                logging.debug("wl-paste --list-types timed out")
+                return b""
             except Exception as e:
                 logging.debug("wl-paste --list-types failed: %s", e)
             out = _run([wl_paste, '--no-newline'])
