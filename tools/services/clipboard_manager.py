@@ -141,10 +141,108 @@ def _encode_uri_list(value):
     return URI_LIST_EOL.join(uris) + URI_LIST_EOL
 
 
+# ---------------------------------------------------------------------------
+# Android media dir -> host user dir mapping
+#
+# The Android side hands over the container's on-disk path to its media:
+#   file://<home>/.local/share/openfde17/data/media/0/Music/x.mp4
+# Pointing the host clipboard at that path "works" only because the container
+# data dir happens to be visible, but files land deep inside the container's
+# private data. Instead we translate the well-known Android media subfolders to
+# the *host's* localized user folders (音乐 / Pictures / ...) taken from
+# ~/.config/user-dirs.dirs, so a file copied from Android lands exactly where
+# the user expects and is pasted by the file manager.
+# ---------------------------------------------------------------------------
+
+# Android media dir kind -> (XDG user-dirs key, English fallback folder name)
+ANDROID_MEDIA_DIRS = {
+    "Music": ("XDG_MUSIC_DIR", "Music"),
+    "Pictures": ("XDG_PICTURES_DIR", "Pictures"),
+    "DCIM": ("XDG_PICTURES_DIR", "Pictures"),
+    "Movies": ("XDG_VIDEOS_DIR", "Videos"),
+    "Download": ("XDG_DOWNLOAD_DIR", "Downloads"),
+    "Documents": ("XDG_DOCUMENTS_DIR", "Documents"),
+    "Recordings": ("XDG_MUSIC_DIR", "Music"),
+}
+
+# Separates the container data dir from the Android media layout:
+#   .../data/media/0/<Kind>/<rest>
+ANDROID_MEDIA_MARKER = "/data/media/0/"
+
+
+def _user_home():
+    return os.path.expanduser("~")
+
+
+def _xdg_user_dir(key, home):
+    """Reads a localized XDG user dir (XDG_MUSIC_DIR etc.) from the host's
+    ~/.config/user-dirs.dirs, resolving $HOME. Returns the absolute path or
+    None when the config is missing/unknown."""
+    config_home = os.environ.get('XDG_CONFIG_HOME', os.path.join(home, ".config"))
+    path = os.path.join(config_home, "user-dirs.dirs")
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            for line in f:
+                m = re.match(r'\s*{}\s*=\s*"(.*)"\s*'.format(re.escape(key)), line)
+                if m:
+                    value = m.group(1).replace("$HOME", home)
+                    value = os.path.expanduser(value)
+                    if not os.path.isabs(value):
+                        value = os.path.join(home, value)
+                    return value
+    except OSError:
+        logging.debug("no %s, keeping default folder names", path)
+    return None
+
+
+def _host_media_dir(kind, home):
+    """Returns the host's localized folder for an Android media dir `kind`, or
+    None when `kind` is not a known media dir (caller keeps the original path)."""
+    xdg_key, fallback = ANDROID_MEDIA_DIRS.get(kind, (None, None))
+    if fallback is None:
+        return None
+    value = _xdg_user_dir(xdg_key, home) if xdg_key else None
+    return value or os.path.join(home, fallback)
+
+
+def _translate_uri(uri, home):
+    """Maps one file:// URI pointing into the Android media dir to the host's
+    corresponding localized user folder. Unrelated URIs are returned as-is."""
+    if not uri.startswith(FILE_URI_PREFIX):
+        return uri
+    path = uri[len(FILE_URI_PREFIX):]
+    idx = path.find(ANDROID_MEDIA_MARKER)
+    if idx == -1:
+        return uri
+    after = path[idx + len(ANDROID_MEDIA_MARKER):]  # e.g. "Music/x.mp4"
+    kind, _, rest = after.partition("/")
+    target = _host_media_dir(kind, home)
+    if target is None:
+        return uri  # unknown kind: keep the (still host-reachable) original
+    new_path = target
+    if rest:
+        new_path += "/" + rest
+    return FILE_URI_PREFIX + new_path
+
+
+def _translate_uri_list(value, home):
+    """Rewrites every line of a uri-list so Android media paths point at the
+    host's localized user folders instead of the container's private data."""
+    lines = []
+    for line in re.split(r'[\r\n]+', value):
+        entry = line.strip().strip("'\"")
+        if not entry:
+            continue
+        lines.append(_translate_uri(entry, home))
+    return "\n".join(lines)
+
+
 def _copy_text_uri_list(value):
     """Pushes a file uri-list with the correct text/uri-list target so Linux file
     managers treat it as actual files. Falls back to pyclip (text only) otherwise."""
-    if not _copy_with_mime(_encode_uri_list(value), 'text/uri-list'):
+    home = _user_home()
+    translated = _translate_uri_list(value, home)
+    if not _copy_with_mime(_encode_uri_list(translated), 'text/uri-list'):
         logging.debug("no wl-copy/xclip available, falling back to pyclip")
         pyclip.copy(value)
 
