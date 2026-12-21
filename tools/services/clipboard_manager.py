@@ -8,6 +8,7 @@ import json
 import re
 import shutil
 import subprocess
+from urllib.parse import quote
 
 try:
     if 'DISPLAY' in os.environ:
@@ -109,10 +110,41 @@ def _copy_with_mime(value, mime):
     return False
 
 
+# text/uri-list convention: one URI per line, CRLF separated and newline
+# terminated (matches what a Linux file manager itself puts on the clipboard).
+URI_LIST_EOL = "\r\n"
+
+
+def _encode_uri_list(value):
+    """Rewrites a raw file:// uri-list into one host file managers will paste.
+
+    A text/uri-list is one file:// URI per line, CRLF separated and newline
+    terminated. Non-ASCII bytes (Chinese filenames/folders) and spaces MUST be
+    percent-encoded (e.g. 桌面 -> %E6%A1%8C%E9%9D%A2) or Nautilus/Dolphin reject
+    the whole list and "paste does nothing": Android hands over the raw path
+    (file:///home/openfde/桌面/x.png) while the host clipboard always uses the
+    encoded form (file:///home/openfde/%E6%A1%8C%E9%9D%A2/x.png).
+
+    URIs that are already percent-encoded (e.g. a list copied back out of a
+    Linux file manager) are left untouched to avoid double-encoding (%%20).
+    """
+    uris = []
+    for line in re.split(r'[\r\n]+', value):
+        entry = line.strip().strip("'\"")
+        if not entry:
+            continue
+        if entry.startswith(FILE_URI_PREFIX):
+            path = entry[len(FILE_URI_PREFIX):]
+            if not re.search(r'%[0-9A-Fa-f]{2}', path):
+                path = quote(path, safe="/")
+            uris.append(FILE_URI_PREFIX + path)
+    return URI_LIST_EOL.join(uris) + URI_LIST_EOL
+
+
 def _copy_text_uri_list(value):
     """Pushes a file uri-list with the correct text/uri-list target so Linux file
     managers treat it as actual files. Falls back to pyclip (text only) otherwise."""
-    if not _copy_with_mime(value, 'text/uri-list'):
+    if not _copy_with_mime(_encode_uri_list(value), 'text/uri-list'):
         logging.debug("no wl-copy/xclip available, falling back to pyclip")
         pyclip.copy(value)
 
