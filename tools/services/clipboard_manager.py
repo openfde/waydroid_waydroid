@@ -242,6 +242,7 @@ def _copy_text_uri_list(value):
     managers treat it as actual files. Falls back to pyclip (text only) otherwise."""
     home = _user_home()
     translated = _translate_uri_list(value, home)
+    logging.debug("_copy_text_uri_list "+translated)
     if not _copy_with_mime(_encode_uri_list(translated), 'text/uri-list'):
         logging.debug("no wl-copy/xclip available, falling back to pyclip")
         pyclip.copy(value)
@@ -289,6 +290,7 @@ def _paste_bytes():
 def start(args):
     def sendClipboardData(value):
         try:
+            logging.debug("sendClipboardData "+value)
             if _is_file_uri_list(value):
                 _copy_text_uri_list(value)
             else:
