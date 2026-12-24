@@ -2,7 +2,7 @@ import glob
 import os
 import tools.helpers.props
 
-unsupported = ["nouveau","ftv310"]
+unsupported = ["nouveau","ftv310","pvrsrvkm"]
 
 def getKernelDriver(args, dev):
     return tools.helpers.props.file_get(args, "/sys/class/drm/{}/device/uevent".format(dev), "DRIVER")
@@ -31,9 +31,8 @@ def getVulkanDriver(args, dev):
         "vc4": "broadcom",
         "v3d": "broadcom",
         "virtio-pci": "virtio",
-        "pvrsrvkm": "powervr",
         "ftg340": "FTG340",
-        "jmgpu" :"ranchu",
+        "jmgpu" :"jmgpu",
         "nvidia" : "nvidia"
     }
     kernel_driver = getKernelDriver(args, dev)

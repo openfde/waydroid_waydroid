@@ -332,12 +332,9 @@ def make_base_props(args):
     if not gralloc:
         if dri:
             vulkan = tools.helpers.gpu.getVulkanDriver(args, os.path.basename(dri))
-            if vulkan == "powervr":
-                gralloc = "ft2004"
-                egl = "powervr"
-            elif vulkan == "ranchu":
-                gralloc = "ranchu"
-                egl = "emulation"
+            if vulkan == "jmgpu":
+                gralloc = "gbm_proxy"
+                egl = "proxy"
                 if os.path.exists("/dev/jmgpu"):
                     hybris_lib_path = "/usr/lib/aarch64-linux-gnu/mwv207/"
                     hybris_gbm_file = "/usr/lib/aarch64-linux-gnu/mwv207/libgbm.so.1"
@@ -388,12 +385,8 @@ def make_base_props(args):
         logging.info("Init render type by HYBRIS, GPU Model:{}".format(gpu_model))
     else:
         props.append("ro.hardware.gralloc=" + gralloc)
-    if gralloc == "ft2004" or vulkan == "virtio" or gralloc == "default" :
+    if vulkan == "virtio" or gralloc == "default" :
         props.append("fde.systemui.blurlevel=1")
-    if gralloc == "FTG340":
-        props.append("ro.sf.lcd_density=256")
-    else:
-        props.append("ro.sf.lcd_density=160")
     if egl != "":
         props.append("ro.hardware.egl=" + egl)
     if os.path.isfile("/etc/fde.d/fde.conf"):
