@@ -403,13 +403,13 @@ class NMWifiBackend:
         self._apListGen += 1
         gen = self._apListGen
 
-        def fire():
+        def fire(_user_data=None):
             if (not self._stopping) and gen == self._apListGen:
                 self._emit(Event.SCAN_RESULTS_AVAILABLE, {})
             return False
 
         src = GLib.timeout_source_new(AP_LIST_EMIT_DELAY_MS)
-        src.set_callback(fire)
+        src.set_callback(fire, None)
         src.attach(self._ctx)
 
     def _maybeRssiChanged(self, path, strength):
